@@ -1,0 +1,71 @@
+<!doctype html><meta charset="utf-8"><body>
+<script type="importmap">{"imports":{"three":"./three/build/three.module.js","three/addons/":"./three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+window.THREE = THREE;
+const mgr = new THREE.LoadingManager();
+mgr.setURLModifier((u) => (/\.(tga|png|jpg)$/i.test(u) ? 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' : u));
+window.inspect = async (path) => {
+  const fbx = await new FBXLoader(mgr).loadAsync(path);
+  fbx.updateMatrixWorld(true);
+  const out = { root: [fbx.scale.toArray(), fbx.rotation.toArray()], meshes: [], bones: [] };
+  fbx.traverse((o) => {
+    if (o.isMesh) { const bb = new THREE.Box3().setFromObject(o); out.meshes.push({ n: o.name, skinned: o.isSkinnedMesh, mats: [].concat(o.material).map((m) => m.name + ':' + m.type), tris: (o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count) / 3, bb: [bb.min.toArray().map((v) => +v.toFixed(2)), bb.max.toArray().map((v) => +v.toFixed(2))], pos: o.position.toArray(), sc: o.scale.toArray(), groups: o.geometry.groups.length }); }
+    if (o.isBone && /^Bip01( Pelvis| Head)?$/.test(o.name)) { const wp = new THREE.Vector3(); o.getWorldPosition(wp); out.bones.push([o.name, o.position.toArray().map((v) => +v.toFixed(3)), o.quaternion.toArray().map((v) => +v.toFixed(3)), wp.toArray().map((v) => +v.toFixed(2)), o.parent.name + ':' + o.parent.type]); }
+  });
+  return out;
+};
+
+// 轉檔：公分→公尺（幾何、骨骼位移、反綁定矩陣一起縮放），材質換成 PBR 並以固定名稱命名
+const tl = new THREE.TextureLoader();
+const loadTex = (u, srgb) => new Promise((ok) => tl.load(u, (t) => { if (srgb) t.colorSpace = THREE.SRGBColorSpace; ok(t); }, undefined, () => ok(null)));
+window.convert = async (path, texDir) => {
+  const fbx = await new FBXLoader(mgr).loadAsync(path);
+  const S = 0.01;
+  fbx.name = 'RootNode';
+  const meshes = [];
+  fbx.traverse((o) => { if (o.isBone) { o.position.multiplyScalar(S); o.name = o.name.replace(/^Bip0\d/, "Bip01"); } if (o.isSkinnedMesh) meshes.push(o); });
+  for (const m of meshes) {
+    m.geometry.scale(S, S, S); m.position.multiplyScalar(S);
+    for (const k of Object.keys(m.geometry.attributes)) if (!['position', 'normal', 'uv', 'skinIndex', 'skinWeight'].includes(k)) m.geometry.deleteAttribute(k);
+    const g2 = mergeVertices(m.geometry, 1e-4);
+    // 同材質的群組合併（每個材質只剩一次繪製）
+    const idx = g2.index.array, byMat = new Map();
+    for (const gr of m.geometry.groups) { const a = byMat.get(gr.materialIndex) || []; for (let i = gr.start; i < gr.start + gr.count; i++) a.push(idx[i]); byMat.set(gr.materialIndex, a); }
+    const all = []; g2.clearGroups();
+    [...byMat.keys()].sort((a, b) => a - b).forEach((mi) => { const a = byMat.get(mi); g2.addGroup(all.length, a.length, mi); all.push(...a); });
+    g2.setIndex(all); m.geometry = g2;
+    window.__stats = { verts: g2.attributes.position.count, attrs: Object.keys(g2.attributes) };
+    m.skeleton.boneInverses.forEach((bi) => { bi.elements[12] *= S; bi.elements[13] *= S; bi.elements[14] *= S; });
+    const mats = [].concat(m.material);
+    const out = [];
+    for (const old of mats) {
+      const key = old.name.replace(/^[a-z]+\d+_/, '');
+      let mat;
+      if (key === 'head' || key === 'body') {
+        mat = new THREE.MeshStandardMaterial({ name: key, map: await loadTex(`${texDir}/${key}_color.webp`, true), normalMap: await loadTex(`${texDir}/${key}_normal.webp`), roughness: key === 'head' ? 0.55 : 0.78, metalness: 0 });
+        if (key === 'head') mat.normalScale.set(0.7, 0.7);
+      } else if (key === 'opacity') {
+        mat = new THREE.MeshStandardMaterial({ name: 'hair', map: await loadTex(`${texDir}/opacity_color.webp`, true), roughness: 0.65, alphaTest: 0.42, side: THREE.DoubleSide });
+      } else if (key === 'glasses') {
+        mat = new THREE.MeshStandardMaterial({ name: 'glasses', map: await loadTex(`${texDir}/glasses_opacity_color.webp`, true), roughness: 0.2, metalness: 0.3, transparent: true, alphaTest: 0.05 });
+      } else {
+        mat = new THREE.MeshStandardMaterial({ name: key, map: await loadTex(`${texDir}/${key}_color.webp`, true), roughness: 0.6 });
+      }
+      out.push(mat);
+    }
+    m.material = Array.isArray(m.material) ? out : out[0];
+  }
+  fbx.updateMatrixWorld(true);
+  meshes.forEach((m) => m.bind(m.skeleton, m.matrixWorld));
+  const glb = await new GLTFExporter().parseAsync(fbx, { binary: true });
+  const bytes = new Uint8Array(glb); let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+};
+window.ready = true;
+</script>

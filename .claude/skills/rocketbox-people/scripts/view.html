@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0;background:#888">
+<script type="importmap">{"imports":{"three":"./three/build/three.module.js","three/addons/":"./three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+const r = new THREE.WebGLRenderer({ antialias: true }); r.setSize(innerWidth, innerHeight); document.body.appendChild(r.domElement);
+r.outputColorSpace = THREE.SRGBColorSpace; r.toneMapping = THREE.AgXToneMapping;
+const sc = new THREE.Scene(); sc.background = new THREE.Color('#9aa3ad');
+sc.environment = new THREE.PMREMGenerator(r).fromScene(new RoomEnvironment(r), 0.04).texture;
+const dl = new THREE.DirectionalLight('#fff', 2); dl.position.set(2, 3, 3); sc.add(dl);
+const files0 = +(new URLSearchParams(location.search).get("n") || 4);
+const cam = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 50); cam.position.set(0, 1.5, Math.max(4.2, files0 * 0.9 / (0.63 * innerWidth / innerHeight))); cam.lookAt(0, 1.45, 0);
+const ld = new GLTFLoader();
+window.show = async (files, anims, clips) => {
+  const an = await ld.loadAsync(anims);
+  const mixers = [];
+  for (let i = 0; i < files.length; i++) {
+    const g = await ld.loadAsync(files[i]);
+    const o = g.scene; o.position.x = (i - (files.length - 1) / 2) * 0.9; sc.add(o);
+    const mx = new THREE.AnimationMixer(o);
+    const clip = an.animations.find((a) => a.name === clips[i % clips.length]).clone();
+    clip.tracks = clip.tracks.filter((t) => t.name.startsWith('Bip01'));
+    mx.clipAction(clip).play(); mx.update(0.6); mixers.push(mx);
+  }
+  r.render(sc, cam);
+  return { calls: r.info.render.calls, tris: r.info.render.triangles };
+};
+window.ready = true;
+</script>
