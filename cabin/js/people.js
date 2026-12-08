@@ -32,13 +32,18 @@ const isF = (name) => /Female/.test(name);
 
 async function fetchGlb(name) {
   // 一般伺服器直接給 .glb；部分靜態託管只允許文字檔，則改讀 base64 的 .glb.txt
-  if (!S.txt) {
+  const tryGlb = async () => {
     try {
       const r = await fetch(BASE + name + '.glb');
       if (r.ok) { const b = await r.arrayBuffer(); if (b.byteLength > 12 && new Uint32Array(b, 0, 1)[0] === 0x46546c67) return b; }
     } catch (e) { /* 改用 .txt */ }
-    S.txt = true;
-  }
+    return null;
+  };
+  // 第一個檔案先探測主機支不支援 .glb，其餘等結果，避免一次產生大量 404
+  if (!S.probe) S.probe = tryGlb().then((b) => { S.txt = !b; return b; });
+  else await S.probe;
+  if (S.first === undefined) { S.first = name; const b = await S.probe; if (b) return b; }
+  else if (!S.txt) { const b = await tryGlb(); if (b) return b; }
   const r2 = await fetch(BASE + name + '.glb.txt');
   if (!r2.ok) throw new Error('people: ' + name);
   const bin = atob((await r2.text()).trim());
