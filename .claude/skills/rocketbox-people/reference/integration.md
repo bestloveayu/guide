@@ -6,13 +6,8 @@
 
 ```js
 async function fetchGlb(name) {
-  if (!S.txt) {
-    try {
-      const r = await fetch(BASE + name + '.glb');
-      if (r.ok) { const b = await r.arrayBuffer(); if (b.byteLength > 12 && new Uint32Array(b, 0, 1)[0] === 0x46546c67) return b; }
-    } catch (e) {}
-    S.txt = true; // 之後都讀 .txt，不再產生 404
-  }
+  // 第一個檔案先探測主機支不支援 .glb（檢查 'glTF' 開頭），其餘等結果，只會有一次 404
+  // 完整寫法見 cabin/js/people.js 的 fetchGlb（S.probe / S.txt）
   const bin = atob((await (await fetch(BASE + name + '.glb.txt')).text()).trim());
   const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
   return u8.buffer;
