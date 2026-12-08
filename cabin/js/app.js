@@ -4,6 +4,7 @@ import { buildTemplate, buildFromSpec, findSeat, rowsOf, removeRows, insertRowAf
 import { load, save, download, readFile, resetAll } from './store.js';
 import { View2D } from './view2d.js';
 import { View3D } from './view3d.js';
+import { CREW_MODELS } from './people.js';
 import { Flight, announcementFor } from './sim.js';
 import { speechSupported, startRecognition, scoreAnnouncement, speak, scoreLocal, testEndpoint } from './speech.js';
 
@@ -554,6 +555,8 @@ class App {
       h('div', { class: 'row' },
         field('下身', h('select', { onchange: up('bottomType') }, h('option', { value: 'skirt', selected: u.bottomType === 'skirt' }, '窄裙'), h('option', { value: 'pants', selected: u.bottomType === 'pants' }, '長褲'))),
         field('帽子', h('label', { style: 'color:var(--text)' }, h('input', { type: 'checkbox', checked: u.hat, onchange: up('hat') }), ' 配戴'))),
+      field('3D 人物', h('select', { onchange: up('model') }, CREW_MODELS.map(([v, n]) => h('option', { value: v, selected: (u.model || 'Business_Female_02') === v }, n)))),
+      h('p', { class: 'muted' }, '寫實人物只會套用外套顏色；髮色、膚色、裙褲與帽子僅用於「經典」模型。'),
       h('div', { class: 'btns', style: 'margin-top:10px' }, h('button', { class: 'primary', onclick: () => this.previewCrew() }, '在 3D 中預覽')),
       h('p', { class: 'muted' }, '制服顏色也會套用到機身塗裝條紋。'));
     return wrap;
@@ -595,6 +598,8 @@ class App {
     wrap.append(h('h3', {}, '畫面品質'),
       field('3D 畫質', h('select', { id: 'qualitySel', onchange: (e) => { s.quality = e.target.value; this.v3.setQuality(s.quality); this.changed(); } },
         [['high', '高（環境光遮蔽、光暈、柔和陰影）'], ['medium', '中（光暈、陰影）'], ['low', '低（適合較舊的電腦）']].map(([v, n]) => h('option', { value: v, selected: (s.quality || 'high') === v }, n)))),
+      field('人物模型', h('select', { onchange: (e) => { s.people = e.target.value; this.v3.rebuild(true); this.changed(); } },
+        [['real', '寫實（Microsoft Rocketbox 角色，首次載入約 15 MB）'], ['classic', '經典（程式化，最省效能）']].map(([v, n]) => h('option', { value: v, selected: (s.people || 'real') === v }, n)))),
       h('p', { class: 'muted' }, '高畫質下若畫面持續低於約 24 FPS，會自動改為中畫質。'),
       h('h3', {}, '廣播評分'),
       h('p', { class: 'muted' }, `語音辨識：${speechSupported ? '✅ 此瀏覽器支援（建議使用 Chrome / Edge）' : '❌ 此瀏覽器不支援，可改用文字輸入'}`),

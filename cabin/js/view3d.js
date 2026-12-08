@@ -14,6 +14,7 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { makeWing, animateWing, makeGround, makeClouds } from './exterior.js';
 RectAreaLightUniformsLib.init();
 import { PAX_TYPES, PRIORITY } from './data.js';
+import * as People from './people.js';
 import { activeSeats, binDoors, roomLayout, LAV, lavLayout, bagPose, binCapacity } from './layout.js';
 import { M, materials, textures, seatAsset, passengerGeometry, PAX_MAT, makeCrew as buildCrew, makeCart, makeMealTray, makeSuitcase, makeBinBag, makePaxWalker } from './art.js';
 
@@ -246,10 +247,119 @@ export class View3D {
     this.buildEnvironment();
     this.bind();
     this.setQuality(this.quality);
+    People.onLoaded(() => this.upgradePeople());
+  }
+
+  // ---- 人物：寫實（Rocketbox）優先，尚未載入時用程式化模型 ----
+  realPeople() { return this.quality !== 'low' && (this.app.state.settings || {}).people !== 'classic'; }
+  crewModel() { const m = this.app.state.profile.uniform.model; return m || 'Business_Female_02'; }
+  paxBody(g, p) {
+    g.children.filter((o) => o.userData.body).forEach((o) => g.remove(o));
+    const name = this.realPeople() ? People.pickPassenger(p) : null;
+    const rb = name && People.seated(name, p);
+    g.userData.real = !!rb; g.userData.avatar = name;
+    if (rb) { rb.userData.body = true; g.add(rb); return rb.userData.headY; }
+    const pm = passengerGeometry(p);
+    const body = new THREE.Mesh(pm.body, PAX_MAT);
+    const face = new THREE.Mesh(pm.face, pm.faceMat);
+    body.castShadow = true; body.receiveShadow = true; face.castShadow = true;
+    body.userData.body = face.userData.body = true;
+    g.add(body, face);
+    return p.type === 'child' ? 1.05 : 1.35;
+  }
+  makePerson(kind, o = {}) {
+    // kind: 'player' | 'npc' | 'captain' | 'fo' | 'walker'
+    const real = this.realPeople();
+    const u = this.app.state.profile.uniform;
+    let name = null, opts = {};
+    if (kind === 'player') { name = this.crewModel(); opts = { tint: u.jacket }; }
+    else if (kind === 'npc') { const L = People.ROSTER.crewF.filter((n) => n !== this.crewModel()); name = L[o.idx % L.length]; opts = { tint: u.jacket }; }
+    else if (kind === 'captain') { name = People.ROSTER.captain; opts = {}; }
+    else if (kind === 'fo') { name = People.ROSTER.fo; opts = {}; }
+    else if (kind === 'walker') { name = People.pickPassenger(o.p); opts = { harness: false }; }
+    if (real && name && name !== 'classic') {
+      People.request([name]);
+      const r = People.rig(name, opts);
+      if (r) { this.winPatchTree(r); return r; }
+    }
+    if (kind === 'walker') return makePaxWalker(o.p);
+    if (kind === 'captain' || kind === 'fo') { const captain = kind === 'captain'; return makeCrew({ jacket: '#141b29', bottom: '#141b29', shirt: '#f4f4f2', scarf: '#141b29', hat: false, bottomType: 'pants', hair: captain ? '#3a3632' : '#1d1612', skin: captain ? '#cf9e7b' : '#e2b897', pilot: true, stripes: captain ? 4 : 3 }); }
+    if (kind === 'npc') return makeCrew({ ...u, jacket: o.color, bottom: o.color });
+    return makeCrew(u);
+  }
+  // 近距離／對話中的旅客：把烘焙的靜態坐姿換成即時骨架動畫（呼吸、說話、表情動作）
+  updateLivePax(sim, walker, t, dt) {
+    const live = this.livePax || (this.livePax = new Map());
+    if (!this.realPeople() || !sim) { live.forEach((v, seat) => this.dropLive(seat)); return; }
+    if (!this.liveT || t - this.liveT > 0.35) {
+      this.liveT = t;
+      const want = new Map();
+      const talk = sim.modalOpen && sim.talkSeat;
+      if (talk && this.paxMeshes.has(talk)) want.set(talk, 0);
+      if (this.mode === 'fp' && walker) {
+        const ac = this.app.aircraft();
+        const near = [];
+        this.paxMeshes.forEach((g, seat) => { if (!g.visible || !g.userData.real) return; const st = ac.seats.find((z) => z.id === seat); if (!st) return; const d = Math.hypot(st.x - walker.x, st.y - walker.y); if (d < 2.6) near.push([seat, d]); });
+        near.sort((a, b) => a[1] - b[1]).slice(0, 4).forEach(([seat, d]) => { if (!want.has(seat)) want.set(seat, d); });
+      }
+      live.forEach((v, seat) => { if (!want.has(seat)) this.dropLive(seat); });
+      const sc = this.app.scenario();
+      want.forEach((d, seat) => {
+        if (live.has(seat)) return;
+        const g = this.paxMeshes.get(seat); const p = sc && sc.passengers.find((x) => x.seat === seat); if (!g || !p) return;
+        const rig = People.rig(g.userData.avatar, { pose: People.poseFor(p), harness: false, seatHip: new THREE.Vector3(-People.SEAT_HIP.x, People.SEAT_HIP.y, 0), seatFloorHip: People.SEAT_HIP.y, lean: 0.2 });
+        if (!rig) return;
+        rig.rotation.y = Math.PI; rig.userData.basePose = People.poseFor(p);
+        g.add(rig); this.winPatchTree(rig);
+        g.children.forEach((o) => { if (o.userData.body) o.visible = false; });
+        live.set(seat, { rig, g });
+      });
+    }
+    live.forEach((v, seat) => {
+      const talking = sim.modalOpen && sim.talkSeat === seat;
+      const md = sim.mood[seat] ?? 70;
+      const p = (this.app.scenario().passengers || []).find((x) => x.seat === seat) || {};
+      const tk = md < 35 ? 'talk_angry' : p.type === 'anxious' || md < 55 ? 'talk_worried' : md > 85 ? 'talk_happy' : 'talk';
+      v.rig.userData.setSitPose(talking ? tk : v.rig.userData.basePose);
+      v.rig.userData.animate(t, false, true, dt);
+    });
+  }
+  dropLive(seat) {
+    const v = this.livePax && this.livePax.get(seat); if (!v) return;
+    v.g.remove(v.rig); v.g.children.forEach((o) => { if (o.userData.body) o.visible = true; });
+    this.livePax.delete(seat);
+  }
+  winPatchTree(o) { o.traverse((m) => { if (m.material) (Array.isArray(m.material) ? m.material : [m.material]).forEach((mm) => { if (!(this.winPatched && this.winPatched.has(mm))) this.winPatch(mm, 0); }); }); }
+
+  // 角色載入完成：把程式化人物換成寫實模型（不重建整個客艙）
+  upgradePeople() {
+    if (!this.realPeople() || !this.cabin) return;
+    const sc = this.app.scenario();
+    let changed = false;
+    if (sc) this.paxMeshes.forEach((g, seat) => {
+      if (g.userData.real) return;
+      const p = sc.passengers.find((x) => x.seat === seat); if (!p) return;
+      if (!People.ready(People.pickPassenger(p))) return;
+      this.paxBody(g, p); changed = true;
+    });
+    const swap = (old, kind, o) => {
+      if (!old || old.userData.isRig) return old;
+      const nm = this.makePerson(kind, o); if (!nm.userData.isRig) return old;
+      nm.position.copy(old.position); nm.rotation.copy(old.rotation); nm.visible = old.visible;
+      if (old.parent) { old.parent.add(nm); old.parent.remove(old); }
+      changed = true; return nm;
+    };
+    if (this.player) this.player = swap(this.player, 'player');
+    (this.pilots || []).forEach((pl) => { const n = swap(pl.mesh, pl.kind); if (n !== pl.mesh) { pl.mesh = n; n.userData.animate(0, false, true, 0); n.userData.setHarness(true); } });
+    if (this.npcMeshes) this.npcMeshes.forEach((mm, id) => { if (!mm.userData.isRig) { this.cabin.remove(mm); this.npcMeshes.delete(id); changed = true; } });
+    if (this.walkers) this.walkers.forEach((w, seat) => { if (!w.mesh.userData.isRig) { this.cabin.remove(w.mesh); if (w.bag) this.cabin.remove(w.bag); this.walkers.delete(seat); } });
+    if (changed) { this.patchSunAll(); this.envDirty = true; }
   }
 
   setQuality(q) {
+    const was = this.cabin && this.realPeople();
     this.quality = q;
+    if (this.cabin && this.layoutKey && was !== this.realPeople()) this.rebuild(true);
     this.renderer.setPixelRatio(Math.min(q === 'high' ? 2 : q === 'medium' ? 1.25 : 1, window.devicePixelRatio || 1));
     this.renderer.shadowMap.enabled = q !== 'low';
     this.resize();
@@ -295,6 +405,8 @@ export class View3D {
     this.npcMeshes = new Map();
     this.glow = [];
     this.oxyBuilt = new Map();
+    this.pilots = [];
+    this.livePax = new Map();
     this.cockpitPanel = null;
     this.mirrors = [];
     this.serveAnim = null; this.serveQueue = [];
@@ -658,11 +770,7 @@ export class View3D {
       const s = seats.find((z) => z.id === p.seat);
       if (!s) return;
       const g = new THREE.Group();
-      const pm = passengerGeometry(p);
-      const body = new THREE.Mesh(pm.body, PAX_MAT);
-      const face = new THREE.Mesh(pm.face, pm.faceMat);
-      body.castShadow = true; body.receiveShadow = true; face.castShadow = true;
-      g.add(body, face);
+      this.paxBody(g, p);
       const ind = new THREE.Mesh(new THREE.TorusGeometry(0.07, 0.016, 8, 24), new THREE.MeshBasicMaterial({ color: 0xf5c542, toneMapped: false }));
       ind.rotation.x = Math.PI / 2; ind.position.set(0.12, p.type === 'child' ? 1.2 : 1.62, 0); ind.visible = false;
       g.add(ind);
@@ -679,7 +787,8 @@ export class View3D {
       this.paxMeshes.set(p.seat, g);
     });
 
-    this.player = makeCrew(uni);
+    if (this.realPeople()) People.request(People.needed(sc ? sc.passengers : [], this.crewModel()));
+    this.player = this.makePerson('player');
     this.cabin.add(this.player);
     // 餐車
     this.cart = makeCart(accent, prof.airline);
@@ -721,7 +830,9 @@ export class View3D {
     if (reg.get(mat) === cut + 1) return;
     reg.set(mat, cut + 1);
     const U = this.winU;
-    mat.onBeforeCompile = (sh) => {
+    const prev = mat.userData.obc;
+    mat.onBeforeCompile = (sh, r) => {
+      if (prev) prev(sh, r);
       Object.assign(sh.uniforms, U);
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + WIN_GLSL + (cut ? 'varying vec3 vCabP;\n' : ''))
         .replace('#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= sunWinMask( geometryPosition );'));
@@ -732,7 +843,7 @@ export class View3D {
         sh.fragmentShader = sh.fragmentShader.replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>\n\tif (abs(vCabP.z) > 1.0 && winSdf(vCabP, ${hs}, false) < 0.0) discard;`);
       }
     };
-    mat.customProgramCacheKey = () => 'win' + cut;
+    mat.customProgramCacheKey = () => 'win' + cut + (mat.userData.obcKey || '');
     mat.needsUpdate = true;
   }
 
@@ -1021,9 +1132,11 @@ export class View3D {
       for (const s of [-1, 1]) mk(new RoundedBoxGeometry(0.34, 0.05, 0.06, 2, 0.02), dark, 0.0, 0.7, s * 0.26);
       g.position.set(st.x, 0, -st.y); this.cabin.add(g);
       const captain = st.y < 0; // 機長坐左座
-      const pilot = makeCrew({ jacket: '#141b29', bottom: '#141b29', shirt: '#f4f4f2', scarf: '#141b29', hat: false, bottomType: 'pants', hair: captain ? '#3a3632' : '#1d1612', skin: captain ? '#cf9e7b' : '#e2b897', pilot: true, stripes: captain ? 4 : 3 });
+      const kind = captain ? 'captain' : 'fo';
+      const pilot = this.makePerson(kind);
       pilot.position.set(st.x - 0.02, -0.4, -st.y); pilot.rotation.y = Math.PI; pilot.userData.animate(0, false, true, 1); pilot.userData.setHarness(true);
       this.cabin.add(pilot);
+      (this.pilots || (this.pilots = [])).push({ mesh: pilot, kind });
     });
     // 觀察員座椅（摺疊在隔板上）
     add(new RoundedBoxGeometry(0.06, 0.4, 0.42, 2, 0.02), dark, bx - 0.14, 0.95, -(W / 2 - 0.45));
@@ -1136,7 +1249,7 @@ export class View3D {
         if (!active) { if (w) { this.cabin.remove(w.mesh); if (w.bag) this.cabin.remove(w.bag); this.walkers.delete(seat); } continue; }
         if (!w) {
           const p = this.app.scenario().passengers.find((x) => x.seat === seat) || { seat, name: '', type: 'normal' };
-          w = { mesh: makePaxWalker(p), bag: b.bag ? makeSuitcase(b.col) : null, last: { x: b.x, y: b.y } };
+          w = { mesh: this.makePerson('walker', { p }), bag: b.bag ? makeSuitcase(b.col) : null, last: { x: b.x, y: b.y } };
           w.mesh.rotation.y = b.heading;
           this.cabin.add(w.mesh); if (w.bag) this.cabin.add(w.bag);
           this.walkers.set(seat, w);
@@ -1692,11 +1805,13 @@ export class View3D {
       this.player.userData.animate(t, moving, walker.seated, dt);
       if (this.player.userData.setHarness) this.player.userData.setHarness(!!(walker.seated && walker.belted));
     } else if (this.player) this.player.visible = false;
+    (this.pilots || []).forEach((pl) => { if (pl.mesh.userData.isRig) pl.mesh.userData.animate(t, false, true, dt); });
+    this.updateLivePax(sim, walker, t, dt);
     if (sim) {
       sim.npcs.forEach((n) => {
         let mm = this.npcMeshes.get(n.id);
         if (!mm) {
-          mm = makeCrew({ ...this.app.state.profile.uniform, jacket: n.color, bottom: n.color });
+          mm = this.makePerson('npc', { idx: sim.npcs.indexOf(n), color: n.color });
           const lb = this.label(n.name.replace(/^(學姊|座艙長)\s*/, ''), new THREE.Vector3(0, 2.2, 0), 0.6);
           lb.visible = this.mode !== 'fp';
           mm.add(lb);

@@ -180,7 +180,7 @@ export class Flight {
       if (f) this.sitAt(f); else { this.player.path = []; this.player.seated = true; }
       this.player.belted = true;
       this.complete(task, 100, '就座並繫好安全帶與肩帶，開始靜默檢查。');
-    } else if (k === 'talk') { this.modalOpen = true; this.hooks.onDialog && this.hooks.onDialog(task); }
+    } else if (k === 'talk') { this.modalOpen = true; this.talkSeat = task.def.target && task.def.target.seat; this.hooks.onDialog && this.hooks.onDialog(task); }
     else if (k === 'announce') { this.modalOpen = true; this.hooks.onAnnounce && this.hooks.onAnnounce(task); }
     else if (k === 'manage') this.say(this.sc.npc.inspector || '客艙督導', '請在任務卡上按「指派」把工作交給組員。');
   }
@@ -543,7 +543,7 @@ export class Flight {
   openChat(seat) {
     if (!this.isSeated(seat)) { this.say(`旅客（${seat}）`, '我還在找座位，等一下喔。', 'info'); return; }
     if (!this.passengerInRange(seat)) { const s = findSeat(this.ac, seat); this.walkTo(approachPoint(this.ac, this.grid, s)); this.pendingChat = seat; return; }
-    this.modalOpen = true;
+    this.modalOpen = true; this.talkSeat = seat;
     const call = this.calls[seat]; this.clearCall(seat);
     const info = this.chatOptions(seat);
     if (call && call.reason) { info.call = call.reason; info.options.unshift({ text: `（關掉服務鈴）「您好，請問有什麼需要？」`, mood: 6, patience: 8, reply: `謝謝你這麼快就來了，我${call.reason}。`, }); }
